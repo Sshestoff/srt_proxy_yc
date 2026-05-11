@@ -1,0 +1,4 @@
+yc.env
+inventory.generated.yml
+group_vars/srt_proxy.yml
+

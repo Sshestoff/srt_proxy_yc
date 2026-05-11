@@ -1,0 +1,11 @@
+---
+srt_proxy_docker_image: garaninapps/srt_proxy_pro
+srt_proxy_container_name: srt-proxy
+srt_proxy_api_port: 8088
+srt_proxy_udp_min_port: 20000
+srt_proxy_udp_max_port: 20400
+srt_proxy_allow_port_sticky: true
+
+ssh_allow_cidr: 0.0.0.0/0
+enable_unattended_upgrades: true
+

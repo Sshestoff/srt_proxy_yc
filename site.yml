@@ -1,0 +1,157 @@
+---
+- name: Развернуть SRT-proxy на VM в Yandex Cloud
+  hosts: srt_proxy
+  become: true
+  vars:
+    docker_apt_key_path: /etc/apt/keyrings/docker.asc
+    docker_apt_repository: "deb [arch=amd64 signed-by={{ docker_apt_key_path }}] https://download.docker.com/linux/ubuntu noble stable"
+  pre_tasks:
+    - name: Проверить обязательные переменные
+      ansible.builtin.assert:
+        that:
+          - srt_proxy_docker_image | length > 0
+          - srt_proxy_container_name | length > 0
+          - srt_proxy_api_port | int > 0
+          - srt_proxy_udp_min_port | int > 0
+          - (srt_proxy_udp_max_port | int) >= (srt_proxy_udp_min_port | int)
+        fail_msg: "Заполните переменные SRT-proxy в group_vars/srt_proxy.yml."
+
+    - name: Обновить apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+  tasks:
+    - name: "Прогресс 1/5: устанавливаю системные пакеты"
+      ansible.builtin.debug:
+        msg: "Установка Docker-зависимостей, UFW и базовых пакетов."
+
+    - name: Установить базовые пакеты
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - python3-pip
+          - ufw
+          - unattended-upgrades
+        state: present
+
+    - name: "Прогресс 2/5: настраиваю Docker"
+      ansible.builtin.debug:
+        msg: "Добавление официального репозитория Docker и установка Docker Engine."
+
+    - name: Создать каталог для apt keyring
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Установить apt-ключ Docker
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: "{{ docker_apt_key_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Добавить apt-репозиторий Docker
+      ansible.builtin.apt_repository:
+        repo: "{{ docker_apt_repository }}"
+        filename: docker
+        state: present
+        update_cache: true
+
+    - name: Установить пакеты Docker
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+          - python3-docker
+        state: present
+
+    - name: Включить Docker
+      ansible.builtin.service:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: "Прогресс 3/5: скачиваю образ SRT-proxy"
+      ansible.builtin.debug:
+        msg: "Скачивание готового образа {{ srt_proxy_docker_image }}."
+
+    - name: Скачать Docker-образ SRT-proxy
+      community.docker.docker_image:
+        name: "{{ srt_proxy_docker_image }}"
+        source: pull
+
+    - name: Запустить контейнер SRT-proxy
+      community.docker.docker_container:
+        name: "{{ srt_proxy_container_name }}"
+        image: "{{ srt_proxy_docker_image }}"
+        restart_policy: always
+        state: started
+        env:
+          ALLOW_PORT_STICKY: "{{ 'ON' if srt_proxy_allow_port_sticky | bool else 'OFF' }}"
+        published_ports:
+          - "{{ srt_proxy_api_port }}:{{ srt_proxy_api_port }}"
+          - "{{ srt_proxy_udp_min_port }}-{{ srt_proxy_udp_max_port }}:{{ srt_proxy_udp_min_port }}-{{ srt_proxy_udp_max_port }}/udp"
+
+    - name: "Прогресс 4/5: настраиваю firewall"
+      ansible.builtin.debug:
+        msg: "Настройка UFW: SSH, TCP {{ srt_proxy_api_port }} и UDP {{ srt_proxy_udp_min_port }}-{{ srt_proxy_udp_max_port }}."
+
+    - name: Настроить политики UFW по умолчанию
+      community.general.ufw:
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      loop:
+        - { direction: incoming, policy: deny }
+        - { direction: outgoing, policy: allow }
+
+    - name: Разрешить SSH
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        from_ip: "{{ ssh_allow_cidr }}"
+
+    - name: Разрешить API SRT-proxy
+      community.general.ufw:
+        rule: allow
+        port: "{{ srt_proxy_api_port }}"
+        proto: tcp
+
+    - name: Разрешить UDP-пул SRT-proxy
+      community.general.ufw:
+        rule: allow
+        port: "{{ srt_proxy_udp_min_port }}:{{ srt_proxy_udp_max_port }}"
+        proto: udp
+
+    - name: Включить UFW
+      community.general.ufw:
+        state: enabled
+
+    - name: Включить автоматические обновления безопасности
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+      when: enable_unattended_upgrades | bool
+
+    - name: "Прогресс 5/5: установка завершена"
+      ansible.builtin.debug:
+        msg:
+          - "SRT-proxy API: http://{{ ansible_host }}:{{ srt_proxy_api_port }}"
+          - "UDP-пул: {{ srt_proxy_udp_min_port }}-{{ srt_proxy_udp_max_port }}"
+          - "Sticked port: любой четный порт между 20004 и 20390, например {{ ansible_host }}:20330."

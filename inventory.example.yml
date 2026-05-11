@@ -1,0 +1,10 @@
+---
+all:
+  children:
+    srt_proxy:
+      hosts:
+        srt-proxy:
+          ansible_host: 203.0.113.10
+          ansible_user: yc-user
+          ansible_ssh_private_key_file: ~/.ssh/id_ed25519
+
